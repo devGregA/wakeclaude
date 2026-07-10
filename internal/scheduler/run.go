@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -44,6 +45,19 @@ func RunSchedule(store *Store, id string) error {
 		SessionID:     entry.SessionID,
 		NewSession:    entry.NewSession,
 		ProjectPath:   entry.ProjectPath,
+	}
+
+	// When invoked as the root launchd job, derive the target (drop-to) user
+	// from the owner of the schedule store rather than trusting the uid/user
+	// fields inside the user-writable schedules.json. This prevents a tampered
+	// store from coaxing root into running as root or as another local user.
+	if os.Geteuid() == 0 {
+		if err := pinTargetUser(store, entry); err != nil {
+			logEntry.Error = err.Error()
+			_ = store.AppendLog(logEntry)
+			NotifyRun(*entry, logEntry)
+			return err
+		}
 	}
 
 	if err := store.Ensure(); err != nil {
@@ -147,14 +161,24 @@ func buildClaudeCommand(entry ScheduleEntry) (*exec.Cmd, error) {
 	}
 	args = append(args, entry.Prompt)
 
-	if os.Geteuid() == 0 && entry.UID > 0 {
+	if os.Geteuid() == 0 {
+		// Never execute claude as root. The target user is pinned to the
+		// schedule-store owner in RunSchedule, but re-check here as
+		// defense-in-depth so this helper is safe on its own.
+		if entry.UID <= 0 || entry.User == "" || entry.User == "root" {
+			return nil, fmt.Errorf("refusing to run claude as root; invalid target user (uid=%d)", entry.UID)
+		}
+
+		// The OAuth token is passed through the environment, never as an argv
+		// element. Placing it in argv (e.g. `env VAR=token`) would expose the
+		// long-lived credential to any local user via the process table (ps)
+		// and to sudo's command log. `sudo --preserve-env` carries the
+		// selected variables across the privilege drop without logging them.
 		cmd := exec.Command("/bin/launchctl", append([]string{
 			"asuser", strconv.Itoa(entry.UID),
-			"/usr/bin/sudo", "-u", entry.User, "-H", "--",
-			"/usr/bin/env",
-			"CLAUDE_CODE_OAUTH_TOKEN=" + token,
-			"ANTHROPIC_API_KEY=",
-			"ANTHROPIC_AUTH_TOKEN=",
+			"/usr/bin/sudo", "-u", entry.User, "-H",
+			"--preserve-env=CLAUDE_CODE_OAUTH_TOKEN,ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN",
+			"--",
 			path,
 		}, args...)...)
 		cmd.Dir = workDir
@@ -163,6 +187,9 @@ func buildClaudeCommand(entry ScheduleEntry) (*exec.Cmd, error) {
 			"USER=" + entry.User,
 			"LOGNAME=" + entry.User,
 			"PATH=" + entry.PathEnv,
+			"CLAUDE_CODE_OAUTH_TOKEN=" + token,
+			"ANTHROPIC_API_KEY=",
+			"ANTHROPIC_AUTH_TOKEN=",
 		}...)
 		return cmd, nil
 	}
@@ -181,6 +208,46 @@ func buildClaudeCommand(entry ScheduleEntry) (*exec.Cmd, error) {
 	}...)
 
 	return cmd, nil
+}
+
+// pinTargetUser rewrites the entry's uid/gid/user/home to match the owner of
+// the schedule store. Called only when running as the root launchd job, it is
+// the trust boundary between root and the user-writable schedules.json: root
+// acts on behalf of whoever owns the store, never on identities named inside
+// the (mutable) file. It refuses to proceed if the store is owned by root or
+// is writable by other local users.
+func pinTargetUser(store *Store, entry *ScheduleEntry) error {
+	info, err := os.Stat(store.Schedules)
+	if err != nil {
+		return fmt.Errorf("stat schedule store: %w", err)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("schedule store %s is group/world writable; refusing to run", store.Schedules)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot determine schedule store owner")
+	}
+	uid := int(stat.Uid)
+	gid := int(stat.Gid)
+	if uid <= 0 {
+		return fmt.Errorf("schedule store is owned by root; refusing to run claude as root")
+	}
+
+	entry.UID = uid
+	entry.GID = gid
+	if usr, err := user.LookupId(strconv.Itoa(uid)); err == nil {
+		if usr.Username != "" {
+			entry.User = usr.Username
+		}
+		if usr.HomeDir != "" {
+			entry.HomeDir = usr.HomeDir
+		}
+	}
+	if entry.User == "" || entry.User == "root" {
+		return fmt.Errorf("refusing to run claude as root; invalid target user (uid=%d)", uid)
+	}
+	return nil
 }
 
 func resolveWorkDir(entry ScheduleEntry) string {

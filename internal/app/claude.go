@@ -129,7 +129,9 @@ func VerifyOAuthToken(token string) error {
 	if cmdErr != nil {
 		msg := strings.TrimSpace(string(output))
 		if msg != "" {
-			return fmt.Errorf(friendlyTokenError(msg))
+			// errors.New, not fmt.Errorf: msg is external CLI output and may
+			// contain % which would be mis-parsed as a format verb.
+			return errors.New(friendlyTokenError(msg))
 		}
 		return fmt.Errorf("token verification failed")
 	}

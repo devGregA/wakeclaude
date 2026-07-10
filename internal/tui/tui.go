@@ -217,6 +217,10 @@ func newModel(input Input) model {
 	tokenInput.Prompt = ""
 	tokenInput.Placeholder = "paste your setup token..."
 	tokenInput.CharLimit = 0
+	// Mask the token as it is pasted so the long-lived credential is not left
+	// in plaintext on screen or in terminal scrollback.
+	tokenInput.EchoMode = textinput.EchoPassword
+	tokenInput.EchoCharacter = '•'
 	tokenInput.Blur()
 
 	m := model{

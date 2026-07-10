@@ -3,7 +3,19 @@ package scheduler
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"regexp"
 )
+
+var idRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsValidID reports whether id is a well-formed identifier produced by NewID.
+// It is enforced before an id is interpolated into privileged paths and
+// arguments (launchd plist paths, `rm`/`install` targets, pmset owner labels)
+// so a tampered schedules.json cannot smuggle path traversal or extra tokens
+// into a sudo command line.
+func IsValidID(id string) bool {
+	return idRe.MatchString(id)
+}
 
 func NewID() string {
 	var b [16]byte

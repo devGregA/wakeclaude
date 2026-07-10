@@ -17,13 +17,17 @@ func LaunchdPath(id string) string {
 }
 
 func EnsureLaunchd(entry ScheduleEntry) error {
+	if !IsValidID(entry.ID) {
+		return fmt.Errorf("invalid schedule id")
+	}
+
 	interval, err := calendarInterval(entry)
 	if err != nil {
 		return err
 	}
 
 	plist := buildPlist(entry, interval)
-	tmp, err := writeTempPlist(entry.ID, plist)
+	tmp, err := writeTempPlist(plist)
 	if err != nil {
 		return err
 	}
@@ -42,6 +46,9 @@ func EnsureLaunchd(entry ScheduleEntry) error {
 }
 
 func RemoveLaunchd(entry ScheduleEntry) error {
+	if !IsValidID(entry.ID) {
+		return fmt.Errorf("invalid schedule id")
+	}
 	dest := LaunchdPath(entry.ID)
 	_ = runSudoQuiet("launchctl", "bootout", launchdDomain, dest)
 	_ = runSudo("rm", "-f", dest)
@@ -50,6 +57,9 @@ func RemoveLaunchd(entry ScheduleEntry) error {
 
 func RemoveLaunchdIfRoot(entry ScheduleEntry) {
 	if os.Geteuid() != 0 {
+		return
+	}
+	if !IsValidID(entry.ID) {
 		return
 	}
 	dest := LaunchdPath(entry.ID)
@@ -93,10 +103,21 @@ func calendarInterval(entry ScheduleEntry) (map[string]int, error) {
 	}
 }
 
-func writeTempPlist(id string, data []byte) (string, error) {
-	name := fmt.Sprintf("wakeclaude-%s.plist", id)
-	path := filepath.Join(os.TempDir(), name)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+func writeTempPlist(data []byte) (string, error) {
+	// os.CreateTemp uses an unpredictable name and 0600 permissions, avoiding
+	// the symlink/pre-creation races of a fixed, world-readable temp path.
+	f, err := os.CreateTemp("", "wakeclaude-*.plist")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
 		return "", err
 	}
 	return path, nil

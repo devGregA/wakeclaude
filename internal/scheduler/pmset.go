@@ -10,6 +10,9 @@ func ScheduleWake(entry ScheduleEntry, when string) error {
 	if when == "" {
 		return nil
 	}
+	if !IsValidID(entry.ID) {
+		return fmt.Errorf("invalid schedule id")
+	}
 	owner := wakeOwner(entry.ID)
 	return runSudo("pmset", "schedule", "wakeorpoweron", when, owner)
 }
@@ -17,6 +20,9 @@ func ScheduleWake(entry ScheduleEntry, when string) error {
 func CancelWake(entry ScheduleEntry) error {
 	if entry.WakeTime == "" {
 		return nil
+	}
+	if !IsValidID(entry.ID) {
+		return fmt.Errorf("invalid schedule id")
 	}
 	owner := wakeOwner(entry.ID)
 	return runSudo("pmset", "schedule", "cancel", "wakeorpoweron", entry.WakeTime, owner)
